@@ -1,13 +1,16 @@
 "use client";
 import { itemIdentity } from "@/lib/itemIdentity";
-import { useEffect, useMemo, useState } from "react";
+import { useDeferredValue, useEffect, useMemo, useRef, useState } from "react";
+import RollNumber from "@/components/inventory/RollNumber";
 import AdminGuard from "@/components/AdminGuard";
 import PageShell from "@/components/page-shell";
 import { supabase } from "@/lib/supabase";
 import { fetchAll } from "@/lib/fetchAll";
 import { useAuth } from "@/context/AuthContext";
 import { Download, Package, Boxes, ChevronRight, Upload, Loader2, X, FileSpreadsheet, Save, Trash2, ScanText, Lock } from "lucide-react";
-import LabelReader from "@/components/inventory/LabelReader";
+import dynamic from "next/dynamic";
+/* Loaded when an item's panel opens, not with the table: it brings the animation library with it. */
+const LabelReader = dynamic(() => import("@/components/inventory/LabelReader"), { ssr: false });
 import { REVIEW_LABEL, ReviewKind, readItemPhoto, reviewKinds } from "@/lib/labelRead";
 import EmptyState from "@/components/EmptyState";
 import PhotoViewer from "@/components/PhotoViewer";
@@ -109,6 +112,16 @@ export default function InventoryPage() {
   const [myCanDelete, setMyCanDelete] = useState(false);
   const [view, setView] = useState<"items" | "boxes">("items");
   const [items, setItems] = useState<Item[]>([]);
+  /* What moved since this person last looked: scans in the app change counts all day while this table
+     sits open, and nothing said which lines. { [id]: { from: number | null (null = new line), to } },
+     plus when that last look was. Kept in this browser only, per company and person; read-only, it
+     changes nothing in the data. */
+  const [moved, setMoved] = useState<Record<string, { from: number | null; to: number }>>({});
+  const [movedSince, setMovedSince] = useState<string | null>(null);
+  /* The changed lines can be anywhere in a long list: this narrows the table to them. */
+  const [onlyMoved, setOnlyMoved] = useState(false);
+  const itemsRef = useRef<Item[]>([]);
+  useEffect(() => { itemsRef.current = items; }, [items]);
   const [boxes, setBoxes] = useState<Array<Record<string, unknown>>>([]);
   const [filtered, setFiltered] = useState<Item[]>([]);
   /* ?q= (the Ctrl+K search) arrives already searched; ?item=<id> also opens that item. */
@@ -118,6 +131,9 @@ export default function InventoryPage() {
     const q = new URLSearchParams(window.location.search).get("q");
     if (q) setSearch(q);
   }, []);
+  /* What the list filters by. The box shows each letter at once; the list (every line, 600+ on a real
+     account) follows a moment behind instead of being redrawn before the next letter can appear. */
+  const listSearch = useDeferredValue(search);
   const [histResults, setHistResults] = useState<Array<Record<string, unknown>>>([]);
   const [statusFilter, setStatusFilter] = useState("all");
   const [facilityFilter, setFacilityFilter] = useState("all");
@@ -308,14 +324,67 @@ export default function InventoryPage() {
     setFiltered(mapped);
   };
 
+  /* The counts this person last saw, kept in this browser (per company and person). */
+  const seenKey = orgId && user?.id ? `inv_seen_v1:${orgId}:${user.id}` : null;
+  const readSeen = (): { at: string; q: Record<string, number> } | null => {
+    if (!seenKey) return null;
+    try { return JSON.parse(localStorage.getItem(seenKey) || "null"); } catch { return null; }
+  };
+  /* Compare a fresh list with what was seen, show what moved, then remember the fresh list as seen. */
+  const noteMoves = (fresh: Item[], seen: { at: string; q: Record<string, number> } | null) => {
+    if (seen && seen.q) {
+      const next: Record<string, { from: number | null; to: number }> = {};
+      for (const i of fresh) {
+        const was = seen.q[i.id];
+        if (was === undefined) next[i.id] = { from: null, to: i.quantity || 0 };
+        else if (was !== (i.quantity || 0)) next[i.id] = { from: was, to: i.quantity || 0 };
+      }
+      if (Object.keys(next).length) {
+        setMoved((prev) => ({ ...prev, ...next }));
+        setMovedSince((s) => s || seen.at);
+      }
+    }
+    if (!seenKey) return;
+    try {
+      const q: Record<string, number> = {};
+      for (const i of fresh) q[i.id] = i.quantity || 0;
+      localStorage.setItem(seenKey, JSON.stringify({ at: new Date().toISOString(), q }));
+    } catch { /* storage full or blocked: the table still works, it just cannot say what moved */ }
+  };
+
+  /* Back on this tab after a while: fetch the list again, so counts scanned in the app meanwhile show
+     here (and are marked) without a reload. At most every 30 s. */
+  const lastFetch = useRef(0);
+  useEffect(() => {
+    if (!orgId) return;
+    const onShow = async () => {
+      if (document.visibilityState !== "visible" || Date.now() - lastFetch.current < 30000) return;
+      lastFetch.current = Date.now();
+      try {
+        const data = await fetchAll(() => supabase.from("inventory").select(ITEM_COLUMNS).eq("org_id", orgId).order("id"));
+        const fresh = (data as unknown as Array<Record<string, unknown>>).map(mapItem);
+        const q: Record<string, number> = {};
+        for (const i of itemsRef.current) q[i.id] = i.quantity || 0;
+        noteMoves(fresh, { at: new Date(lastFetch.current - 1).toISOString(), q });
+        setItems(fresh);
+      } catch { /* keep what is on screen */ }
+    };
+    document.addEventListener("visibilitychange", onShow);
+    window.addEventListener("focus", onShow);
+    return () => { document.removeEventListener("visibilitychange", onShow); window.removeEventListener("focus", onShow); };
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [orgId, seenKey]);
+
   useEffect(() => {
     if (!orgId) { setLoading(false); return; }
+    lastFetch.current = Date.now();
     const load = async () => {
       const [data, { data: bData }] = await Promise.all([
         fetchAll(() => supabase.from("inventory").select(ITEM_COLUMNS).eq("org_id", orgId).order("id")),
         supabase.from("boxes").select("*").eq("org_id", orgId),
       ]);
       const mapped = (data as unknown as Array<Record<string, unknown>>).map(mapItem);
+      noteMoves(mapped, readSeen());
       setItems(mapped);
       setFiltered(mapped);
       setBoxes((bData as Array<Record<string, unknown>>) || []);
@@ -325,10 +394,13 @@ export default function InventoryPage() {
       if (found) { setEditItem(found); setEditQty(found.quantity); }
     };
     load();
+    // noteMoves/readSeen read the person's key, which is known whenever orgId is: loading once per company is right.
+    // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [orgId]);
 
   useEffect(() => {
     let result = items;
+    const search = listSearch;
     if (search) {
       /* Every word typed, anywhere in the item - its label text and part
          number too - and spaces or dashes do not matter: "0612 BEETL"
@@ -346,8 +418,9 @@ export default function InventoryPage() {
     if (statusFilter !== "all") result = result.filter((i) => i.status === statusFilter);
     if (facilityFilter !== "all") result = result.filter((i) => i.facilityId === facilityFilter);
     if (reviewFilter !== "all") result = result.filter((i) => reviewKinds(i).includes(reviewFilter));
+    if (onlyMoved) result = result.filter((i) => moved[i.id]);
     setFiltered(result);
-  }, [search, statusFilter, facilityFilter, reviewFilter, items]);
+  }, [listSearch, statusFilter, facilityFilter, reviewFilter, items, onlyMoved, moved]);
 
   /* How many lines need a look, by reason (the chips under the filters). */
   const reviewCounts = useMemo(() => {
@@ -660,8 +733,22 @@ export default function InventoryPage() {
           {/* What the filters currently add up to. The count is the headline of
               this screen, so it is set like one rather than hidden in a caption. */}
           <div className="reveal flex flex-wrap items-baseline gap-x-10 gap-y-4">
-            <Figure label="Lines shown" value={shown} />
-            <Figure label="Units" value={units} />
+            {/* The totals count to their new value after a search or filter, so the change reads as a change. */}
+            <Figure label="Lines shown" value={<RollNumber value={shown} />} />
+            <Figure label="Units" value={<RollNumber value={units} />} />
+            {Object.keys(moved).length > 0 && (
+              <Figure
+                label="Changed"
+                value={<RollNumber value={Object.keys(moved).length} from={0} />}
+                note={movedSince ? `since ${new Date(movedSince).toLocaleString([], { month: "short", day: "numeric", hour: "numeric", minute: "2-digit" })}` : undefined}
+                tone="brand"
+              />
+            )}
+            {Object.keys(moved).length > 0 && (
+              <Chip on={onlyMoved} onClick={() => setOnlyMoved((v) => !v)}>
+                {onlyMoved ? "Show every line" : "Show only these"}
+              </Chip>
+            )}
             {selected.size > 0 && (
               <Figure label="Selected" value={selected.size} tone="brand" />
             )}
@@ -821,7 +908,7 @@ export default function InventoryPage() {
                     }}
                     className={`row-line group flex cursor-pointer items-center gap-4 px-5 py-3 text-left ${
                       picked ? "bg-[color-mix(in_oklab,var(--brand-2)_8%,transparent)]" : ""
-                    }`}
+                    } ${moved[item.id] ? "row-moved" : ""}`}
                   >
                     <input
                       type="checkbox"
@@ -869,7 +956,18 @@ export default function InventoryPage() {
                       <Status status={item.status} />
                     </div>
                     <div className="mono hidden w-14 shrink-0 text-right text-sm font-semibold tabular-nums md:block">
-                      {item.quantity}
+                      {moved[item.id] ? (
+                        /* Moved since the last look: the count runs from what it was, and the change stays
+                           beside it ("+3", or "new" for a line that was not there) until the page is left. */
+                        <>
+                          <RollNumber value={item.quantity} from={moved[item.id].from ?? item.quantity} />
+                          <span className="block text-[10px] font-medium text-[var(--brand-2)]">
+                            {moved[item.id].from === null
+                              ? "new"
+                              : `${item.quantity - (moved[item.id].from as number) > 0 ? "+" : ""}${item.quantity - (moved[item.id].from as number)}`}
+                          </span>
+                        </>
+                      ) : item.quantity}
                     </div>
                     <div className="hidden w-40 min-w-0 shrink-0 md:block">
                       <p className="truncate text-sm">{facilityName(item.facilityId) || "No site"}</p>
