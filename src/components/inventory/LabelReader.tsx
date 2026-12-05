@@ -5,6 +5,8 @@ import {
   OcrSuggestion, applyFields, decodeBarcodePhoto, isBarcodeNumber, loadSuggestion, readItemPhoto, sameBarcode, undoApply,
 } from "@/lib/labelRead";
 import { Field } from "@/components/console/controls";
+import { AnimatePresence, motion, useReducedMotion } from "framer-motion";
+import { ease } from "@/lib/motion";
 
 type ReaderItem = {
   id: string;
@@ -97,6 +99,14 @@ export default function LabelReader({ item, onApplied, onUndone, onRead, toast }
   };
   const changed = (k: RowKey) => !!proposed[k] && proposed[k] !== current[k] && !(k === "barcode" && sameBarcode(proposed[k], current[k]));
   const rows = (Object.keys(LABEL) as RowKey[]).filter((k) => changed(k));
+  const reduce = useReducedMotion();
+  /* Where a proposed value came from, said on its line: what the reader read off the photo, what was read from
+     the barcode's lines, or what the person picked by tapping the photo. */
+  const sourceOf = (k: RowKey) => {
+    if (edits[k] !== undefined) return "you picked it";
+    if (k === "barcode" && !sug?.fields?.barcode && decoded) return "from the barcode lines";
+    return "from the photo";
+  };
 
   const read = useCallback(async (force: boolean) => {
     setReading(true); setNote(null);
@@ -292,9 +302,18 @@ export default function LabelReader({ item, onApplied, onUndone, onRead, toast }
             {rows.length === 0 ? (
               <p className="text-[12px] text-muted-foreground">Nothing new on this photo: the item already has what it shows.</p>
             ) : (
-              <div className="divide-y divide-border rounded-md border border-border">
-                {rows.map((k) => (
-                  <div key={k} className="px-3 py-2">
+              <div className="divide-y divide-border overflow-hidden rounded-md border border-border">
+                {/* What the reader proposes lands one field after another, each saying where it came from, and a
+                    field that was applied folds away, so what went in is plain to see. */}
+                <AnimatePresence initial={!reduce}>
+                {rows.map((k, idx) => (
+                  <motion.div
+                    key={`${sug.read_at}:${k}`}
+                    className="px-3 py-2"
+                    initial={reduce ? false : { opacity: 0, y: 6 }}
+                    animate={{ opacity: 1, y: 0, transition: { duration: 0.32, ease, delay: reduce ? 0 : Math.min(idx, 5) * 0.06 } }}
+                    exit={reduce ? { opacity: 0 } : { opacity: 0, height: 0, paddingTop: 0, paddingBottom: 0, transition: { duration: 0.28, ease } }}
+                  >
                     <label className="flex cursor-pointer items-start gap-3">
                       <input
                         type="checkbox"
@@ -303,7 +322,10 @@ export default function LabelReader({ item, onApplied, onUndone, onRead, toast }
                         className="mt-1 h-3.5 w-3.5 accent-[var(--brand-2)]"
                       />
                       <span className="min-w-0 flex-1">
-                        <span className="block text-[11px] text-muted-foreground">{LABEL[k]}</span>
+                        <span className="block text-[11px] text-muted-foreground">
+                          {LABEL[k]}
+                          <span className="ml-2 text-[var(--brand-2)]">· {sourceOf(k)}</span>
+                        </span>
                         {k === "label_text" ? (
                           <span className="mono block max-h-24 overflow-auto whitespace-pre-wrap text-[12px]">{proposed[k]}</span>
                         ) : (
@@ -324,8 +346,9 @@ export default function LabelReader({ item, onApplied, onUndone, onRead, toast }
                     {k === "barcode" && !barcodeIsValid(proposed.barcode) && (
                       <p className="ml-6 mt-1 text-[11px] text-amber-500">This number does not pass the barcode check; it will not be applied.</p>
                     )}
-                  </div>
+                  </motion.div>
                 ))}
+                </AnimatePresence>
               </div>
             )}
 

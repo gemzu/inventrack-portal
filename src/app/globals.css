@@ -1309,6 +1309,25 @@ a:hover > .panel::before,
   transition: background-color 0.3s var(--ease-out-expo);
 }
 .row-line:last-child { border-bottom: 0; }
+/* A real account has 600+ lines, all drawn at once: off-screen lines are skipped until they scroll near
+   (the browser keeps their measured height, so the scrollbar does not jump). */
+.row-line {
+  content-visibility: auto;
+  contain-intrinsic-size: auto 61px;
+}
+/* A line whose count moved since the last look (scanned in the app): a brand wash that fades, once. */
+.row-moved {
+  /* Held at full tint for a second (the table's own reveal is still running), then fades. Not "both": after
+     it, hover and selection colours apply again. */
+  animation: row-moved 1.6s var(--ease-out-expo) 1s backwards;
+}
+@keyframes row-moved {
+  0%, 25% { background: color-mix(in oklab, var(--brand-2) 16%, transparent); }
+  100%    { background: transparent; }
+}
+@media (prefers-reduced-motion: reduce) {
+  .row-moved { animation: none; background: color-mix(in oklab, var(--brand-2) 7%, transparent); }
+}
 .row-line:hover { background: color-mix(in oklab, var(--brand-2) 5%, transparent); }
 .row-line:active { background: color-mix(in oklab, var(--brand-2) 11%, transparent); transition-duration: 60ms; }
 
