@@ -164,6 +164,7 @@ function InvoiceDoc({ inv, lines, orderNumber, logo, qr, extra }: { inv: SalesIn
               <View style={s.kv}><Text style={s.kvLabel}>Date</Text><Text style={s.hl}>{fmtDate(inv.issued_on)}</Text></View>
               <View style={s.kv}><Text style={s.kvLabel}>Due date</Text><Text style={s.hl}>{fmtDate(inv.due_on)}</Text></View>
               <View style={s.kv}><Text style={s.kvLabel}>Terms</Text><Text style={s.hl}>{days === 0 ? "Due on receipt" : inv.terms}</Text></View>
+              {inv.corrected_at ? <Text style={[s.small, { textAlign: "right", marginTop: 5 }]}>Corrected {fmtDate(inv.corrected_at.slice(0, 10))}</Text> : null}
             </View>
           </View>
 

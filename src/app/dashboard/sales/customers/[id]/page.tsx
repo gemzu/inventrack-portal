@@ -16,6 +16,7 @@ import SalesGuard from "@/components/SalesGuard";
 import PageShell from "@/components/page-shell";
 import { Panel, Figure, CrateSkeleton } from "@/components/console/surfaces";
 import { Action, Field, Input, Select, Textarea } from "@/components/console/controls";
+import SavedAddresses from "@/components/sales/SavedAddresses";
 import {
   balances, fmtDate, fmtMoney, invoiceState, STATUS_LABEL, STATUS_TONE, todayIso,
   type Customer, type SalesInvoice, type SalesOrder, type StorefrontBuyer,
@@ -151,7 +152,8 @@ function CustomerView() {
               </Field>
               <Field label="Phone"><Input type="tel" value={f.phone} onChange={set("phone")} /></Field>
             </div>
-            <Field label="Billing address"><Textarea rows={3} value={f.billing_address} onChange={set("billing_address")} /></Field>
+            <Field label="Billing address" hint="The main one. New invoices use it unless the order picks another."><Textarea rows={3} value={f.billing_address} onChange={set("billing_address")} /></Field>
+            {c.org_id ? <SavedAddresses customerId={c.id} orgId={c.org_id} /> : null}
             <div className="grid gap-4 md:grid-cols-2">
               <Field label="Payment terms" hint="Net 30, Net 45, Due on receipt... New orders start with these."><Input value={f.terms} onChange={set("terms")} /></Field>
               <div />
