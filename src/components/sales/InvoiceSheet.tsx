@@ -66,6 +66,7 @@ export default function InvoiceSheet({ inv, lines, orderNumber, extra = false }:
               </div>
             ))}
           </dl>
+          {inv.corrected_at ? <p className="mt-2 text-[11px] text-[#4b4760]">Corrected {fmtDate(inv.corrected_at.slice(0, 10))}</p> : null}
         </div>
       </header>
 

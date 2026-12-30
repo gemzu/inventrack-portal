@@ -5,15 +5,16 @@
  * gets it (the PDF is drawn from the same data); the panel on the right is
  * what the person here needs: how much, when, and what to do next.
  *
- * Every change goes through a server function (paid, not paid, void); the
- * invoice itself is never edited. A correction is Void plus a new invoice
- * from the order.
+ * Every change goes through a server function (paid, not paid, void, fix
+ * address); the page never writes the invoice itself. A wrong name, email or
+ * address is fixed in place (same number, amounts untouched, each change kept
+ * with who and when). Wrong items or prices are Void plus a new invoice.
  */
 
 import { useCallback, useEffect, useState } from "react";
 import Link from "next/link";
 import { useParams } from "next/navigation";
-import { ArrowUpRight, BellRing, Download, Loader2, Mail, Printer } from "lucide-react";
+import { ArrowUpRight, BellRing, Download, Loader2, Mail, MapPin, Printer } from "lucide-react";
 import { supabase } from "@/lib/supabase";
 import { useToast } from "@/components/Toast";
 import SalesGuard from "@/components/SalesGuard";
@@ -22,8 +23,9 @@ import { Panel, CrateSkeleton } from "@/components/console/surfaces";
 import { Action, Field, Input, Modal, Select, Textarea } from "@/components/console/controls";
 import InvoiceSheet from "@/components/sales/InvoiceSheet";
 import {
-  fmtDate, fmtMoney, invoiceState, markInvoicePaid, markInvoiceUnpaid, PAY_METHOD_LABEL, todayIso, voidInvoice, why,
-  type PayMethod, type SalesInvoice, type SalesInvoiceLine,
+  ADDRESS_FIELD_LABEL, customerAddresses, fixInvoiceAddress, fmtDate, fmtMoney, invoiceState, markInvoicePaid, markInvoiceUnpaid,
+  PAY_METHOD_LABEL, todayIso, voidInvoice, why,
+  type AddressFields, type CustomerAddress, type InvoiceChange, type PayMethod, type SalesInvoice, type SalesInvoiceLine,
 } from "@/lib/sales";
 
 export default function SalesInvoicePage() {
@@ -52,15 +54,22 @@ function InvoiceView() {
   const [note, setNote] = useState("");
   const [copyMe, setCopyMe] = useState(true);
   const [sent, setSent] = useState<{ to_email: string; created_at: string; kind?: string }[]>([]);
+  const [changes, setChanges] = useState<InvoiceChange[]>([]);
+  const [fixOpen, setFixOpen] = useState(false);
+  const [fix, setFix] = useState<Required<AddressFields>>({ bill_to_name: "", bill_to_contact: "", bill_to_address: "", bill_to_email: "", ship_to_name: "", ship_to_address: "" });
+  const [fixReason, setFixReason] = useState("");
+  const [saved, setSaved] = useState<CustomerAddress[]>([]);
 
   const load = useCallback(async () => {
     if (!id) return;
-    const [i, l, m] = await Promise.all([
+    const [i, l, m, ch] = await Promise.all([
       supabase.from("sales_invoices").select("*").eq("id", id).maybeSingle(),
       supabase.from("sales_invoice_lines").select("*").eq("invoice_id", id).order("sort"),
       supabase.from("sales_invoice_emails").select("to_email, created_at, kind").eq("invoice_id", id).order("created_at", { ascending: false }),
+      supabase.from("sales_invoice_changes").select("id, field, before_value, after_value, reason, changed_by_email, changed_at").eq("invoice_id", id).order("changed_at", { ascending: false }),
     ]);
     setSent((m.data || []) as { to_email: string; created_at: string }[]);
+    setChanges(ch.error ? [] : (ch.data || []) as InvoiceChange[]);
     const row = i.data as SalesInvoice | null;
     setInv(row);
     setLines(((l.data || []) as SalesInvoiceLine[]).map((x) => ({
@@ -166,6 +175,36 @@ function InvoiceView() {
       toast("Payment removed", "success");
       await load();
     } catch (e) { toast(why(e), "error"); } finally { setBusy(null); }
+  };
+
+  const openFix = async () => {
+    if (!inv) return;
+    setFix({
+      bill_to_name: inv.bill_to_name || "", bill_to_contact: inv.bill_to_contact || "", bill_to_address: inv.bill_to_address || "",
+      bill_to_email: inv.bill_to_email || "", ship_to_name: inv.ship_to_name || "", ship_to_address: inv.ship_to_address || "",
+    });
+    setFixReason("");
+    setFixOpen(true);
+    setSaved(await customerAddresses(inv.customer_id));
+  };
+
+  /* Only the fields that really changed are sent, so the history lists exactly those. */
+  const fixChanged = inv ? (Object.keys(fix) as (keyof AddressFields)[]).filter((k) => fix[k].trim() !== ((inv[k] as string | null) || "").trim()) : [];
+
+  const doFix = async () => {
+    if (!inv || !fixChanged.length) return;
+    setBusy("fix");
+    try {
+      const fields: AddressFields = {};
+      for (const k of fixChanged) fields[k] = fix[k];
+      await fixInvoiceAddress(inv.id, fields, fixReason.trim());
+      toast(`${inv.number} corrected. Same number; download or email it again to send the new copy`, "success");
+      setFixOpen(false);
+      await load();
+    } catch (e) {
+      const m = why(e);
+      toast(/could not find the function|schema cache/i.test(m) ? "Fixing an address is not switched on yet." : m, "error");
+    } finally { setBusy(null); }
   };
 
   const doVoid = async () => {
@@ -294,8 +333,28 @@ function InvoiceView() {
             </Link>
           </Panel>
 
+          {changes.length > 0 && (
+            <Panel className="p-5 text-[13px]">
+              <p className="mb-2 text-[12px] text-muted-foreground">Corrected after issue</p>
+              <ul className="space-y-2.5">
+                {changes.slice(0, 8).map((c) => (
+                  <li key={c.id}>
+                    <p className="font-medium">{ADDRESS_FIELD_LABEL[c.field] || c.field}</p>
+                    <p className="text-muted-foreground"><span className="line-through">{(c.before_value || "empty").replace(/\n/g, ", ")}</span> to {(c.after_value || "empty").replace(/\n/g, ", ")}</p>
+                    <p className="text-[12px] text-muted-foreground">
+                      {c.changed_by_email || "Someone"}, {new Date(c.changed_at).toLocaleString("en-US", { month: "short", day: "numeric", hour: "numeric", minute: "2-digit" })}{c.reason ? `. ${c.reason}` : ""}
+                    </p>
+                  </li>
+                ))}
+              </ul>
+            </Panel>
+          )}
+
           {inv.status !== "void" && (
             <div className="flex flex-wrap gap-2 border-t border-border pt-4">
+              <Action onClick={openFix} disabled={!!busy} aria-label="Correct the names, email or addresses on this invoice">
+                <MapPin className="h-3.5 w-3.5" /> Fix address
+              </Action>
               {inv.status === "paid" && (
                 <Action onClick={doUnpay} disabled={!!busy}>Remove payment</Action>
               )}
@@ -319,7 +378,7 @@ function InvoiceView() {
           <div className="space-y-4">
             <ul className="list-disc space-y-1 pl-5 text-[13px] text-muted-foreground">
               <li>Sent from {inv.from_name}; replies go to {inv.from_email || "support@invems.com"}.</li>
-              <li>It always goes to the billing email on the invoice. To use another address, change the customer and issue the invoice again, or use Download PDF.</li>
+              <li>It always goes to the billing email on the invoice. To use another address, use Fix address first, or Download PDF.</li>
               {remind ? <li>One reminder per invoice a day.</li> : null}
               {sent.length > 0 ? <li>Already emailed {sent.length} time{sent.length === 1 ? "" : "s"}; the last went to {sent[0].to_email}.</li> : null}
             </ul>
@@ -333,7 +392,7 @@ function InvoiceView() {
           </div>
         ) : (
           <p className="text-[13px] leading-relaxed text-muted-foreground">
-            This customer had no billing email when the invoice was issued. Add one on the customer page, void this invoice and issue it again, or send the PDF yourself with Download PDF.
+            This invoice has no billing email. Add one with Fix address, or send the PDF yourself with Download PDF.
           </p>
         )}
         <div className="mt-5 flex justify-end gap-2">
@@ -367,6 +426,53 @@ function InvoiceView() {
           <Action onClick={() => setPayOpen(false)}>Cancel</Action>
           <Action solid onClick={doPay} disabled={!pay.method || !pay.on || busy === "pay"}>
             {busy === "pay" ? <Loader2 className="h-3.5 w-3.5 animate-spin" /> : null} Mark paid
+          </Action>
+        </div>
+      </Modal>
+
+      <Modal open={fixOpen} onClose={() => setFixOpen(false)} title={`Fix address on ${inv.number}`}
+        subtitle="Same number. Amounts and items stay as they are.">
+        <div className="space-y-3">
+          <div className="grid gap-3 sm:grid-cols-2">
+            <Field label="Bill To name"><Input value={fix.bill_to_name} maxLength={200} onChange={(e) => setFix({ ...fix, bill_to_name: e.target.value })} /></Field>
+            <Field label="Contact (Attn)"><Input value={fix.bill_to_contact} maxLength={200} onChange={(e) => setFix({ ...fix, bill_to_contact: e.target.value })} /></Field>
+          </div>
+          <Field label="Bill To address" hint={saved.length ? undefined : "Saved addresses for this customer show here once added on the customer page."}>
+            {saved.length > 0 && (
+              <Select value="" aria-label="Use a saved address for Bill To" className="mb-2"
+                onChange={(e) => { const a = saved.find((x) => x.id === e.target.value); if (a) setFix({ ...fix, bill_to_address: a.address }); }}>
+                <option value="">Use a saved address</option>
+                {saved.map((a) => <option key={a.id} value={a.id}>{a.label}</option>)}
+              </Select>
+            )}
+            <Textarea rows={3} maxLength={500} value={fix.bill_to_address} onChange={(e) => setFix({ ...fix, bill_to_address: e.target.value })} />
+          </Field>
+          <Field label="Billing email"><Input type="email" value={fix.bill_to_email} maxLength={200} onChange={(e) => setFix({ ...fix, bill_to_email: e.target.value })} /></Field>
+          <div className="grid gap-3 sm:grid-cols-2">
+            <Field label="Ship To name" hint="Leave both Ship To boxes empty for Same as Bill To.">
+              <Input value={fix.ship_to_name} maxLength={200} onChange={(e) => setFix({ ...fix, ship_to_name: e.target.value })} />
+            </Field>
+            <Field label="Ship To address">
+              {saved.length > 0 && (
+                <Select value="" aria-label="Use a saved address for Ship To" className="mb-2"
+                  onChange={(e) => { const a = saved.find((x) => x.id === e.target.value); if (a) setFix({ ...fix, ship_to_name: a.name || fix.ship_to_name, ship_to_address: a.address }); }}>
+                  <option value="">Use a saved address</option>
+                  {saved.map((a) => <option key={a.id} value={a.id}>{a.label}</option>)}
+                </Select>
+              )}
+              <Textarea rows={3} maxLength={500} value={fix.ship_to_address} onChange={(e) => setFix({ ...fix, ship_to_address: e.target.value })} />
+            </Field>
+          </div>
+          <Field label="Why (optional)"><Input value={fixReason} maxLength={300} onChange={(e) => setFixReason(e.target.value)} placeholder="Wrong street number" /></Field>
+          <p className="text-[13px] text-muted-foreground">
+            Each change is kept with your name and the time, and the invoice shows the date it was corrected.
+            {sent.length > 0 ? " The customer already has the old copy: email it again to send the new one." : ""}
+          </p>
+        </div>
+        <div className="mt-5 flex justify-end gap-2">
+          <Action onClick={() => setFixOpen(false)}>Cancel</Action>
+          <Action solid onClick={doFix} disabled={!fixChanged.length || !fix.bill_to_name.trim() || busy === "fix"}>
+            {busy === "fix" ? <Loader2 className="h-3.5 w-3.5 animate-spin" /> : null} {fixChanged.length ? `Save ${fixChanged.length} change${fixChanged.length === 1 ? "" : "s"}` : "No changes yet"}
           </Action>
         </div>
       </Modal>

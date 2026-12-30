@@ -17,7 +17,7 @@ export interface BillingCompany {
 export interface Customer {
   id: string; name: string; contact_name?: string | null; email?: string | null; phone?: string | null;
   billing_address?: string | null; terms: string; w9_url?: string | null; archived: boolean;
-  w9_received_at?: string | null; notes?: string | null; created_at?: string; buyer_id?: string | null;
+  w9_received_at?: string | null; notes?: string | null; created_at?: string; buyer_id?: string | null; org_id?: string;
 }
 export interface StorefrontBuyer { buyer_id: string; name: string | null; email: string | null; company: string | null; storefronts: string; customer_id: string | null }
 
@@ -48,7 +48,11 @@ export interface SalesOrder {
   storefront_order_id?: string | null;
   tax_rate?: string | number | null; tax_label?: string | null; tax_cents?: number;
   ship_to_name?: string | null; ship_to_address?: string | null; ship_date?: string | null; tracking_no?: string | null; job_number?: string | null;
+  /** A saved address picked for Bill To (migration 20261230). Empty = the customer's main billing address. */
+  bill_to_address?: string | null;
 }
+/** Extra addresses a customer keeps (sites, plants, docks), picked on an order. */
+export interface CustomerAddress { id: string; customer_id: string; label: string; name: string | null; address: string; archived: boolean }
 export interface SalesLine {
   id?: string; source_item_id: string | null; description: string; part_number: string | null; brand: string | null;
   quantity: number; unit_price_cents: number | null; line_cents?: number; reserved_item_id?: string | null;
@@ -161,7 +165,16 @@ export interface SalesInvoice {
   tracking_no?: string | null; job_number?: string | null; pay_link?: string | null;
   paid_on: string | null; paid_method: PayMethod | null; paid_reference: string | null;
   void_reason: string | null; created_at: string;
+  /** Set when the names or addresses were corrected after issue (migration 20261230). */
+  corrected_at?: string | null;
 }
+/** One corrected field on an invoice: who changed it, when, from what to what. */
+export interface InvoiceChange { id: string; field: string; before_value: string | null; after_value: string | null; reason: string | null; changed_by_email: string | null; changed_at: string }
+export type AddressFields = Partial<Record<"bill_to_name" | "bill_to_contact" | "bill_to_address" | "bill_to_email" | "ship_to_name" | "ship_to_address", string>>;
+export const ADDRESS_FIELD_LABEL: Record<string, string> = {
+  bill_to_name: "Bill To name", bill_to_contact: "Bill To contact", bill_to_address: "Bill To address",
+  bill_to_email: "Bill To email", ship_to_name: "Ship To name", ship_to_address: "Ship To address",
+};
 export interface SalesInvoiceLine {
   id: string; sort: number; description: string; part_number: string | null; brand: string | null;
   quantity: number; unit_price_cents: number; line_cents: number;
@@ -261,6 +274,16 @@ export const markInvoicePaid = (id: string, paidOn: string, method: PayMethod, r
   rpc<void>("sales_invoice_mark_paid", { p_invoice: id, p_paid_on: paidOn, p_method: method, p_reference: reference });
 export const markInvoiceUnpaid = (id: string) => rpc<void>("sales_invoice_mark_unpaid", { p_invoice: id });
 export const voidInvoice = (id: string, reason: string) => rpc<void>("sales_invoice_void", { p_invoice: id, p_reason: reason });
+/** Corrects names, contact, email and addresses on an issued or paid invoice. Same number, amounts untouched;
+    each changed field is kept with who and when. Returns how many fields changed. */
+export const fixInvoiceAddress = (id: string, fields: AddressFields, reason: string) =>
+  rpc<number>("sales_invoice_fix_address", { p_invoice: id, p_fields: fields, p_reason: reason });
+export async function customerAddresses(customerId: string): Promise<CustomerAddress[]> {
+  const { data, error } = await supabase.from("customer_addresses").select("id, customer_id, label, name, address, archived")
+    .eq("customer_id", customerId).eq("archived", false).order("label");
+  if (error) return [];   // before migration 20261230 the table is not there: no saved addresses
+  return (data || []) as CustomerAddress[];
+}
 
 export const STATUS_TONE: Record<SalesStatus, string> = {
   draft: "bg-muted text-foreground/80",

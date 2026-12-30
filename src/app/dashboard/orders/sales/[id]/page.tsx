@@ -22,9 +22,9 @@ import PageShell from "@/components/page-shell";
 import { Panel, ColHead, CrateSkeleton } from "@/components/console/surfaces";
 import { Action, Field, Input, Modal, Select, Textarea } from "@/components/console/controls";
 import {
-  centsToInput, createInvoice, createSalesOrder, dueFromTerms, fmtDate, fmtMoney, invoiceState, saveSalesOrder, sendSalesOrder,
+  centsToInput, createInvoice, createSalesOrder, customerAddresses, dueFromTerms, fmtDate, fmtMoney, invoiceState, saveSalesOrder, sendSalesOrder,
   STATUS_LABEL, STATUS_TONE, suggestParts, taxLine, taxOn, toCents, todayIso, unsendSalesOrder, voidSalesOrder, why,
-  type BillingCompany, type Customer, type SalesInvoice, type SalesLine, type SalesOrder,
+  type BillingCompany, type Customer, type CustomerAddress, type SalesInvoice, type SalesLine, type SalesOrder,
 } from "@/lib/sales";
 import ImportLinesButton from "@/components/sales/ImportLines";
 import type { ImportLine } from "@/lib/importLines";
@@ -60,6 +60,7 @@ function SalesOrderEditor() {
   const [busy, setBusy] = useState<string | null>(null);
   const [dirty, setDirty] = useState(false);
   const [shipSame, setShipSame] = useState(true);
+  const [addresses, setAddresses] = useState<CustomerAddress[]>([]);   // the customer's other saved addresses
   const [voidOpen, setVoidOpen] = useState(false);
   const [voidReason, setVoidReason] = useState("");
   const [addCustomer, setAddCustomer] = useState(false);
@@ -177,6 +178,13 @@ function SalesOrderEditor() {
       document.removeEventListener("click", onClick, true);
     };
   }, [dirty]);
+  const customerId = order?.customer_id || null;
+  useEffect(() => {
+    let live = true;
+    (customerId ? customerAddresses(customerId) : Promise.resolve([])).then((r) => { if (live) setAddresses(r); });
+    return () => { live = false; };
+  }, [customerId]);
+
   const setField = (patch: Partial<SalesOrder>) => {
     setOrder((o) => (o ? { ...o, ...patch } : o));
     setDirty(true);
@@ -200,6 +208,7 @@ function SalesOrderEditor() {
         freight_cents: freight, tax_rate: taxRate == null ? "" : taxRate, tax_label: taxLabel.trim(),
         ship_to_name: shipSame ? "" : order.ship_to_name || "", ship_to_address: shipSame ? "" : order.ship_to_address || "",
         ship_date: order.ship_date || "", tracking_no: order.tracking_no || "", job_number: order.job_number || "",
+        bill_to_address: order.bill_to_address || "",
       }, payloadLines());
       if (!quiet) toast("Draft saved", "success");
       setSavedAt(new Date());
@@ -421,7 +430,7 @@ function SalesOrderEditor() {
             <Field label="Bill to (customer)">
               {editable ? (
                 <div className="flex gap-2">
-                  <Select value={order.customer_id || ""} onChange={(e) => setField({ customer_id: e.target.value || null })} aria-label="Customer">
+                  <Select value={order.customer_id || ""} onChange={(e) => setField({ customer_id: e.target.value || null, bill_to_address: null })} aria-label="Customer">
                     <option value="">Choose a customer</option>
                     {customers.filter((c) => !c.archived).map((c) => <option key={c.id} value={c.id}>{c.name}</option>)}
                   </Select>
@@ -436,6 +445,15 @@ function SalesOrderEditor() {
                   {[customer.email, customer.terms].filter(Boolean).join(" · ")}
                 </p>
               ) : null}
+              {customer && addresses.length > 0 && editable ? (
+                <Select className="mt-2" aria-label="Bill To address"
+                  value={addresses.find((a) => a.address === order.bill_to_address)?.id || ""}
+                  onChange={(e) => setField({ bill_to_address: addresses.find((a) => a.id === e.target.value)?.address || null })}>
+                  <option value="">{customer.billing_address ? `Main address: ${customer.billing_address.split("\n")[0]}` : "Main address (none on file)"}</option>
+                  {addresses.map((a) => <option key={a.id} value={a.id}>{a.label}: {a.address.split("\n")[0]}</option>)}
+                </Select>
+              ) : null}
+              {order.bill_to_address ? <p className="mt-1.5 whitespace-pre-line text-[12px] text-muted-foreground">Bills to: {order.bill_to_address}</p> : null}
             </Field>
             <Field label="Billed by (our company)">
               {editable ? (
@@ -463,6 +481,13 @@ function SalesOrderEditor() {
                   </label>
                   {!shipSame ? (
                     <>
+                      {addresses.length > 0 ? (
+                        <Select value="" aria-label="Use a saved address for Ship To"
+                          onChange={(e) => { const a = addresses.find((x) => x.id === e.target.value); if (a) setField({ ship_to_name: a.name || customer?.name || "", ship_to_address: a.address }); }}>
+                          <option value="">Use a saved address</option>
+                          {addresses.map((a) => <option key={a.id} value={a.id}>{a.label}</option>)}
+                        </Select>
+                      ) : null}
                       <Input value={order.ship_to_name || ""} onChange={(e) => setField({ ship_to_name: e.target.value })} placeholder="Name" maxLength={200} aria-label="Ship to name" />
                       <textarea value={order.ship_to_address || ""} onChange={(e) => setField({ ship_to_address: e.target.value })} placeholder="Address" maxLength={500} rows={3}
                         aria-label="Ship to address" className="w-full rounded-md border border-border bg-transparent px-3 py-2 text-sm" />
@@ -698,10 +723,10 @@ function SalesOrderEditor() {
             <li>The {lines.reduce((n, l) => n + l.quantity, 0).toLocaleString("en-US")} reserved units are marked sold.</li>
             <li>Customer and company details are copied onto the invoice as they are today.</li>
           </ul>
-          {!customer?.billing_address || !customer?.email ? (
+          {!(order.bill_to_address || customer?.billing_address) || !customer?.email ? (
             <div className="flex gap-2 rounded-md bg-amber-500/10 p-3 text-[13px] text-amber-800 dark:text-amber-200">
               <AlertTriangle className="mt-0.5 h-4 w-4 shrink-0" />
-              <span>{customer?.name || "This customer"} has no {[!customer?.billing_address && "billing address", !customer?.email && "billing email"].filter(Boolean).join(" or ")} yet. The invoice will show without it.</span>
+              <span>{customer?.name || "This customer"} has no {[!(order.bill_to_address || customer?.billing_address) && "billing address", !customer?.email && "billing email"].filter(Boolean).join(" or ")} yet. The invoice will show without it.</span>
             </div>
           ) : null}
         </div>
